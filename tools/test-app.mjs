@@ -1,0 +1,591 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const APP_URL = process.env.APP_URL || "http://127.0.0.1:8765/";
+const DEBUG_URL = process.env.CDP_URL || "http://127.0.0.1:9223";
+const OUT_DIR = path.resolve("artifacts");
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const results = [];
+const consoleErrors = [];
+
+async function main() {
+  await mkdir(OUT_DIR, { recursive: true });
+
+  const target = await waitForTarget();
+  const cdp = await connect(target.webSocketDebuggerUrl);
+
+  cdp.on("Runtime.exceptionThrown", (params) => {
+    consoleErrors.push(params.exceptionDetails?.text || "Uncaught exception");
+  });
+  cdp.on("Log.entryAdded", (params) => {
+    if (params.entry.level === "error") consoleErrors.push(params.entry.text);
+  });
+  cdp.on("Runtime.consoleAPICalled", (params) => {
+    if (params.type === "error") {
+      consoleErrors.push(
+        params.args.map((arg) => arg.value ?? arg.description ?? "").join(" ")
+      );
+    }
+  });
+
+  await cdp.send("Runtime.enable");
+  await cdp.send("Page.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Network.enable");
+  await cdp.send("Page.bringToFront");
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    mobile: true,
+    screenWidth: 390,
+    screenHeight: 844
+  });
+  await cdp.send("Emulation.setTouchEmulationEnabled", {
+    enabled: true,
+    maxTouchPoints: 5
+  });
+
+  await cdp.send("Page.navigate", { url: APP_URL });
+  await waitForReady(cdp);
+  await evaluate(cdp, "localStorage.clear(); 1");
+  await reload(cdp, true);
+
+  const initial = await getState(cdp);
+  check("初始空状态", initial.total === "¥0.00" && initial.count === 0 && initial.emptyVisible, initial);
+
+  await fillAmount(cdp, "0");
+  await evaluate(cdp, 'document.querySelector("#entry-form").requestSubmit(); 1');
+  await sleep(120);
+  const invalid = await getState(cdp);
+  check(
+    "金额为 0 时提示且不保存",
+    invalid.amountError.length > 0 && invalid.recordData.length === 0 && invalid.count === 0,
+    { amountError: invalid.amountError, records: invalid.recordData.length }
+  );
+
+  await addExpense(cdp, "25.80", "food", "午饭 · 牛肉面");
+  await addExpense(cdp, "12", "transport", "地铁");
+  await addExpense(cdp, "99.90", "study", "参考书");
+  await addExpense(cdp, "8.5", "daily", "纸巾");
+
+  const filled = await getState(cdp);
+  check(
+    "四笔记录与本月合计",
+    filled.total === "¥146.20" &&
+      filled.count === 4 &&
+      filled.monthCount === "4" &&
+      filled.amounts.join(",") === "8.50,99.90,12.00,25.80",
+    filled
+  );
+  check(
+    "备注与分类正确",
+    filled.notes.join("|") === "纸巾|参考书|地铁|午饭 · 牛肉面" &&
+      filled.recordData.length === 4 &&
+      filled.recordData[0].amountCents === 850 &&
+      filled.recordData[0].category === "daily",
+    filled.recordData
+  );
+  check("上次分类被记住", filled.selectedCategory === "daily", filled.selectedCategory);
+
+  await sleep(4700);
+  await screenshot(cdp, "yibi-mobile.png", true);
+
+  await reload(cdp, true);
+  const persisted = await getState(cdp);
+  check(
+    "刷新后数据保留",
+    persisted.count === 4 &&
+      persisted.total === "¥146.20" &&
+      persisted.selectedCategory === "daily" &&
+      persisted.notes[0] === "纸巾",
+    persisted
+  );
+
+  const firstRect = await evaluate(
+    cdp,
+    `(() => {
+      const record = document.querySelector("#record-list .record");
+      record.scrollIntoView({ block: "center" });
+      const rect = record.querySelector(".record-body").getBoundingClientRect();
+      return { x: rect.left + rect.width * 0.72, y: rect.top + rect.height / 2 };
+    })()`
+  );
+  await sleep(180);
+  await dragLeft(cdp, firstRect.x, firstRect.y);
+  await sleep(300);
+
+  const afterSwipe = await getState(cdp);
+  check(
+    "左滑只露出删除，不误删",
+    afterSwipe.openCount === 1 && afterSwipe.count === 4 && afterSwipe.total === "¥146.20",
+    { openCount: afterSwipe.openCount, count: afterSwipe.count }
+  );
+
+  await evaluate(cdp, 'document.querySelector("#record-list .record.is-open .delete-button").click(); 1');
+  await sleep(250);
+  const afterDelete = await getState(cdp);
+  check(
+    "删除一笔并出现撤销",
+    afterDelete.count === 3 &&
+      afterDelete.total === "¥137.70" &&
+      afterDelete.toastVisible &&
+      afterDelete.toastAction === "撤销",
+    { count: afterDelete.count, total: afterDelete.total, toast: afterDelete.toastAction }
+  );
+
+  await evaluate(cdp, 'document.querySelector("#toast-action").click(); 1');
+  await sleep(300);
+  const afterUndo = await getState(cdp);
+  check(
+    "撤销删除后恢复",
+    afterUndo.count === 4 && afterUndo.total === "¥146.20",
+    { count: afterUndo.count, total: afterUndo.total }
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const records = JSON.parse(localStorage.getItem("yibi.records.v1") || "[]");
+      const date = new Date();
+      date.setMonth(date.getMonth() - 1);
+      date.setDate(15);
+      date.setHours(12, 0, 0, 0);
+      records.push({
+        id: "old-month-test",
+        amountCents: 5000,
+        category: "food",
+        note: "上个月",
+        createdAt: date.toISOString()
+      });
+      localStorage.setItem("yibi.records.v1", JSON.stringify(records));
+      return records.length;
+    })()`
+  );
+  await reload(cdp, true);
+  const withOldRecord = await getState(cdp);
+  check(
+    "往月记录保留在流水但不计入本月",
+    withOldRecord.count === 5 &&
+      withOldRecord.total === "¥146.20" &&
+      withOldRecord.monthCount === "4" &&
+      withOldRecord.notes.at(-1) === "上个月",
+    {
+      count: withOldRecord.count,
+      total: withOldRecord.total,
+      monthCount: withOldRecord.monthCount,
+      notes: withOldRecord.notes
+    }
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const records = JSON.parse(localStorage.getItem("yibi.records.v1") || "[]");
+      localStorage.setItem(
+        "yibi.records.v1",
+        JSON.stringify(records.filter((record) => record.id !== "old-month-test"))
+      );
+      return 1;
+    })()`
+  );
+  await reload(cdp, true);
+
+  const swState = await evaluate(
+    cdp,
+    `(async () => {
+      if (!("serviceWorker" in navigator)) return { supported: false };
+      const registration = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(() => resolve(null), 5000))
+      ]);
+      const cacheNames = await caches.keys();
+      return {
+        supported: true,
+        controlled: Boolean(navigator.serviceWorker.controller),
+        active: Boolean(registration && registration.active),
+        scope: registration?.scope || "",
+        cacheNames
+      };
+    })()`
+  );
+  check(
+    "离线缓存已安装",
+    swState.supported && swState.active && swState.cacheNames.includes("yibi-shell-v1"),
+    swState
+  );
+
+  const errorsBeforeOffline = consoleErrors.length;
+  await cdp.send("Network.clearBrowserCache");
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: true,
+    latency: 0,
+    downloadThroughput: 0,
+    uploadThroughput: 0
+  });
+  await reload(cdp, false);
+  const offline = await getState(cdp);
+  check(
+    "断网后仍可使用",
+    offline.count === 4 && offline.total === "¥146.20" && offline.stylesLoaded,
+    {
+      count: offline.count,
+      total: offline.total,
+      stylesLoaded: offline.stylesLoaded,
+      controlledBeforeOffline: swState.controlled
+    }
+  );
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1
+  });
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: false });
+  consoleErrors.splice(errorsBeforeOffline);
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 1200,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+    screenWidth: 1200,
+    screenHeight: 900
+  });
+  await reload(cdp, true);
+  const desktop = await getState(cdp);
+  check(
+    "桌面布局无横向溢出",
+    desktop.count === 4 && desktop.pageWidth <= 620 && desktop.scrollWidth <= 1200,
+    { pageWidth: desktop.pageWidth, scrollWidth: desktop.scrollWidth }
+  );
+  await screenshot(cdp, "yibi-desktop.png", false);
+
+  const errorsAfterAll = consoleErrors.filter(
+    (message) => !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/i.test(message)
+  );
+  check("没有脚本或控制台错误", errorsAfterAll.length === 0, errorsAfterAll);
+
+  await cdp.close();
+
+  const failed = results.filter((result) => !result.pass);
+  console.log(JSON.stringify({ results, failed: failed.length, consoleErrors: errorsAfterAll }, null, 2));
+  if (failed.length > 0) process.exitCode = 1;
+}
+
+function check(name, pass, detail) {
+  results.push({ name, pass: Boolean(pass), detail });
+  console.log(`${pass ? "PASS" : "FAIL"} ${name}`);
+}
+
+async function waitForTarget() {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    try {
+      const response = await fetch(`${DEBUG_URL}/json/list`);
+      const targets = await response.json();
+      const page = targets.find((target) => target.type === "page");
+      if (page) return page;
+    } catch {
+      // Chrome is still starting.
+    }
+    await sleep(250);
+  }
+  throw new Error("Chrome debugging target did not appear");
+}
+
+function connect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(wsUrl);
+    const pending = new Map();
+    const listeners = new Map();
+    let nextId = 1;
+
+    socket.addEventListener("open", () => {
+      resolve({
+        send(method, params = {}) {
+          const id = nextId;
+          nextId += 1;
+          socket.send(JSON.stringify({ id, method, params }));
+          return new Promise((resolveRequest, rejectRequest) => {
+            pending.set(id, { resolve: resolveRequest, reject: rejectRequest });
+            setTimeout(() => {
+              if (pending.has(id)) {
+                pending.delete(id);
+                rejectRequest(new Error(`CDP timeout: ${method}`));
+              }
+            }, 15000);
+          });
+        },
+        on(method, handler) {
+          if (!listeners.has(method)) listeners.set(method, new Set());
+          listeners.get(method).add(handler);
+        },
+        close() {
+          socket.close();
+        }
+      });
+    });
+
+    socket.addEventListener("error", () => reject(new Error("CDP websocket failed")));
+    socket.addEventListener("message", (event) => {
+      let message;
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+
+      if (message.id && pending.has(message.id)) {
+        const request = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) request.reject(new Error(message.error.message));
+        else request.resolve(message.result);
+        return;
+      }
+
+      if (message.method) {
+        for (const handler of listeners.get(message.method) || []) {
+          handler(message.params);
+        }
+      }
+    });
+
+    socket.addEventListener("close", () => {
+      for (const request of pending.values()) request.reject(new Error("CDP socket closed"));
+      pending.clear();
+    });
+  });
+}
+
+async function evaluate(cdp, expression) {
+  const response = await cdp.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+    userGesture: true
+  });
+
+  if (response.exceptionDetails) {
+    throw new Error(
+      response.exceptionDetails.exception?.description || response.exceptionDetails.text
+    );
+  }
+  return response.result.value;
+}
+
+async function waitForReady(cdp) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      const ready = await evaluate(
+        cdp,
+        'document.readyState === "complete" && Boolean(document.querySelector("#entry-form"))'
+      );
+      if (ready) return;
+    } catch {
+      // The execution context is replaced while navigating.
+    }
+    await sleep(100);
+  }
+  throw new Error("Page did not become ready");
+}
+
+async function reload(cdp, ignoreCache) {
+  const token = `nav_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  let tokenSet = false;
+
+  try {
+    await evaluate(cdp, `window.__navigationToken = ${JSON.stringify(token)}; true`);
+    tokenSet = true;
+  } catch {
+    // The old document may already be gone.
+  }
+
+  await cdp.send("Page.reload", { ignoreCache });
+  await waitForReady(cdp);
+
+  if (tokenSet) {
+    await waitFor(async () => {
+      try {
+        return await evaluate(
+          cdp,
+          `window.__navigationToken !== ${JSON.stringify(token)}`
+        );
+      } catch {
+        return false;
+      }
+    }, 8000);
+  }
+
+  await sleep(300);
+}
+
+async function waitFor(predicate, timeout = 5000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    if (await predicate()) return;
+    await sleep(100);
+  }
+  throw new Error("Timed out waiting for page state");
+}
+
+async function getState(cdp) {
+  return evaluate(
+    cdp,
+    `(() => {
+      const records = JSON.parse(localStorage.getItem("yibi.records.v1") || "[]");
+      const nodes = Array.from(document.querySelectorAll("#record-list .record"));
+      const amountText = (node) =>
+        node.querySelector(".record-amount").textContent.replace(/[−¥,\\s]/g, "");
+      return {
+        total: document.querySelector("#month-total").textContent.trim(),
+        monthCount: document.querySelector("#month-count").textContent.trim(),
+        recordCountLabel: document.querySelector("#record-count").textContent.trim(),
+        count: nodes.length,
+        amounts: nodes.map(amountText),
+        notes: nodes.map((node) => node.querySelector(".record-note")?.textContent || ""),
+        openCount: nodes.filter((node) => node.classList.contains("is-open")).length,
+        emptyVisible: !document.querySelector("#empty-state").hidden,
+        amountError: document.querySelector("#amount-error").textContent.trim(),
+        selectedCategory: document.querySelector('input[name="category"]:checked')?.value || "",
+        toastVisible: document.querySelector("#toast").classList.contains("is-visible"),
+        toastAction: document.querySelector("#toast-action").textContent.trim(),
+        toastMessage: document.querySelector("#toast-message").textContent.trim(),
+        recordData: records,
+        pageWidth: document.querySelector(".page").getBoundingClientRect().width,
+        scrollWidth: document.documentElement.scrollWidth,
+        stylesLoaded:
+          getComputedStyle(document.body).backgroundColor === "rgb(244, 242, 235)" &&
+          document.styleSheets.length > 0
+      };
+    })()`
+  );
+}
+
+async function fillAmount(cdp, value) {
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.querySelector("#amount");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return input.value;
+    })()`
+  );
+}
+
+async function addExpense(cdp, amount, category, note) {
+  await evaluate(
+    cdp,
+    `(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      const amountInput = document.querySelector("#amount");
+      const noteInput = document.querySelector("#note");
+      setter.call(amountInput, ${JSON.stringify(amount)});
+      amountInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setter.call(noteInput, ${JSON.stringify(note)});
+      noteInput.dispatchEvent(new Event("input", { bubbles: true }));
+      const radio = document.querySelector('input[name="category"][value="${category}"]');
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector("#entry-form").requestSubmit();
+      return true;
+    })()`
+  );
+  await sleep(230);
+}
+
+async function dragLeft(cdp, x, y) {
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x, y, id: 1, radiusX: 2, radiusY: 2, force: 1 }]
+  });
+
+  for (let step = 1; step <= 9; step += 1) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: x - (96 / 9) * step, y, id: 1, radiusX: 2, radiusY: 2, force: 1 }]
+    });
+    await sleep(18);
+  }
+
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+
+  let opened = 0;
+  try {
+    opened = await evaluate(
+      cdp,
+      'document.querySelectorAll("#record-list .record.is-open").length'
+    );
+  } catch {
+    // Fall through to the mouse gesture.
+  }
+
+  if (opened > 0) return;
+
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x,
+    y,
+    button: "left",
+    buttons: 1,
+    clickCount: 1
+  });
+  for (let step = 1; step <= 9; step += 1) {
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: x - (96 / 9) * step,
+      y,
+      button: "left",
+      buttons: 1
+    });
+    await sleep(18);
+  }
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: x - 96,
+    y,
+    button: "left",
+    buttons: 0,
+    clickCount: 1
+  });
+}
+
+async function screenshot(cdp, name, fullPage) {
+  try {
+    await evaluate(cdp, "window.scrollTo(0, 0); 1");
+    await sleep(100);
+  } catch {
+    // Screenshot should still be attempted if scrolling fails.
+  }
+
+  let clip;
+  if (fullPage) {
+    const metrics = await cdp.send("Page.getLayoutMetrics");
+    const content = metrics.cssContentSize;
+    clip = {
+      x: 0,
+      y: 0,
+      width: Math.ceil(content.width),
+      height: Math.min(Math.ceil(content.height), 2200),
+      scale: 1
+    };
+  }
+
+  const shot = await cdp.send("Page.captureScreenshot", {
+    format: "png",
+    fromSurface: true,
+    captureBeyondViewport: Boolean(fullPage),
+    ...(clip ? { clip } : {})
+  });
+  const file = path.join(OUT_DIR, name);
+  await writeFile(file, Buffer.from(shot.data, "base64"));
+  console.log(`SCREENSHOT ${file}`);
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message);
+  process.exitCode = 1;
+});

@@ -1,0 +1,11 @@
+# 工作区里的其他本地项目，与本应用无关
+/.claude/
+/py_opencv/
+/vpn/
+
+# 本地测试临时目录
+/.browser-test/
+
+# 系统文件
+Thumbs.db
+.DS_Store

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f2eb">
+  <meta name="color-scheme" content="light">
+  <title>一笔 · 极简记账</title>
+  <meta name="description" content="只记支出，不登录、不联网，数据只保存在本机。">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="一笔">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <div class="hero-top">
+        <div class="brand" aria-label="一笔">
+          <span class="brand-mark" aria-hidden="true">¥</span>
+          <span class="brand-name">一笔</span>
+        </div>
+        <p class="today" id="today-label"></p>
+      </div>
+
+      <div class="summary">
+        <div class="summary-head">
+          <span class="summary-label">本月支出</span>
+          <span class="summary-month" id="month-label"></span>
+        </div>
+        <h1 class="total" id="month-total">
+          <span class="total-currency" aria-hidden="true">¥</span><span id="total-amount">0.00</span>
+        </h1>
+        <p class="summary-meta"><span id="month-count">0</span> 笔 <span aria-hidden="true">·</span> 仅存本机</p>
+      </div>
+    </header>
+
+    <div class="notice" id="storage-warning" hidden role="alert">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-lock"></use></svg>
+      <p><strong>数据无法保存</strong><span>浏览器禁止了本地存储，请退出无痕模式后再试。</span></p>
+    </div>
+
+    <main>
+      <section class="add-card" aria-labelledby="add-title">
+        <div class="section-heading">
+          <h2 id="add-title">记一笔</h2>
+          <span>花在哪了？</span>
+        </div>
+
+        <form id="entry-form" novalidate>
+          <div class="amount-wrap">
+            <label class="sr-only" for="amount">金额</label>
+            <div class="amount-line" id="amount-line">
+              <span class="amount-currency" aria-hidden="true">¥</span>
+              <input
+                id="amount"
+                name="amount"
+                type="text"
+                inputmode="decimal"
+                enterkeyhint="done"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="12"
+                placeholder="0.00"
+                aria-describedby="amount-error"
+              >
+            </div>
+            <p class="field-error" id="amount-error" aria-live="polite"></p>
+          </div>
+
+          <fieldset class="category-field">
+            <legend>分类</legend>
+            <div class="category-grid">
+              <label class="category cat-food">
+                <input class="category-input" type="radio" name="category" value="food" checked>
+                <span class="category-pill">
+                  <span class="category-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-food"></use></svg></span>
+                  <span class="category-label">餐饮</span>
+                </span>
+              </label>
+              <label class="category cat-transport">
+                <input class="category-input" type="radio" name="category" value="transport">
+                <span class="category-pill">
+                  <span class="category-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-transport"></use></svg></span>
+                  <span class="category-label">交通</span>
+                </span>
+              </label>
+              <label class="category cat-daily">
+                <input class="category-input" type="radio" name="category" value="daily">
+                <span class="category-pill">
+                  <span class="category-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-daily"></use></svg></span>
+                  <span class="category-label">日用</span>
+                </span>
+              </label>
+              <label class="category cat-study">
+                <input class="category-input" type="radio" name="category" value="study">
+                <span class="category-pill">
+                  <span class="category-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-study"></use></svg></span>
+                  <span class="category-label">学习</span>
+                </span>
+              </label>
+              <label class="category cat-other">
+                <input class="category-input" type="radio" name="category" value="other">
+                <span class="category-pill">
+                  <span class="category-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-other"></use></svg></span>
+                  <span class="category-label">其他</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <label class="note-field" for="note">
+            <span class="sr-only">备注</span>
+            <input
+              id="note"
+              name="note"
+              type="text"
+              autocomplete="off"
+              maxlength="50"
+              placeholder="备注（可选）"
+            >
+          </label>
+
+          <button class="submit-button" type="submit">记下这笔</button>
+        </form>
+      </section>
+
+      <section class="records" aria-labelledby="records-title">
+        <div class="records-head">
+          <h2 id="records-title">全部流水</h2>
+          <span id="record-count">0 笔</span>
+        </div>
+
+        <div class="list-card">
+          <ul class="record-list" id="record-list" aria-label="全部流水，按时间倒序"></ul>
+          <div class="empty-state" id="empty-state">
+            <svg class="empty-illustration" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+              <rect x="29" y="17" width="62" height="79" rx="14" fill="#f8f6f0" stroke="#ded9cc" stroke-width="1.5"/>
+              <path d="M44 42h32M44 54h32M44 66h19" stroke="#c9c3b5" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="88" cy="88" r="17" fill="#2c5f45"/>
+              <path d="M88 80v16M80 88h16" stroke="#faf8f2" stroke-width="3" stroke-linecap="round"/>
+            </svg>
+            <p class="empty-title">还没有一笔</p>
+            <p class="empty-copy">从上面记下第一笔，<br>它会安静地待在这里。</p>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-lock"></use></svg>
+        <span>所有记录只保存在这台设备</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span class="toast-message" id="toast-message"></span>
+    <button class="toast-action" id="toast-action" type="button" hidden>撤销</button>
+  </div>
+
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-food" viewBox="0 0 24 24">
+      <path d="M4.5 10.5h15a7.5 7.5 0 0 1-15 0Z"/>
+      <path d="M8.4 7c0-1.1.8-1.6.8-2.7M12 7c0-1.1.8-1.6.8-2.7M15.6 7c0-1.1.8-1.6.8-2.7"/>
+    </symbol>
+    <symbol id="i-transport" viewBox="0 0 24 24">
+      <rect x="5" y="3.5" width="14" height="14.5" rx="3"/>
+      <path d="M5 10.5h14M8.5 18v1.8M15.5 18v1.8"/>
+      <circle cx="8.8" cy="14.4" r=".9" fill="currentColor" stroke="none"/>
+      <circle cx="15.2" cy="14.4" r=".9" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-daily" viewBox="0 0 24 24">
+      <path d="M6.4 8.5h11.2l-.8 11H7.2l-.8-11Z"/>
+      <path d="M9.1 8.5V6.8a2.9 2.9 0 0 1 5.8 0v1.7"/>
+    </symbol>
+    <symbol id="i-study" viewBox="0 0 24 24">
+      <path d="M4.5 5.3c2.9-.6 5.2-.2 7.5 1.5v13c-2.3-1.7-4.6-2.1-7.5-1.5v-13Z"/>
+      <path d="M19.5 5.3c-2.9-.6-5.2-.2-7.5 1.5v13c2.3-1.7 4.6-2.1 7.5-1.5v-13Z"/>
+    </symbol>
+    <symbol id="i-other" viewBox="0 0 24 24">
+      <circle cx="5.8" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+      <circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+      <circle cx="18.2" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <rect x="5" y="10" width="14" height="10.5" rx="3"/>
+      <path d="M8.5 10V7.6a3.5 3.5 0 0 1 7 0V10"/>
+    </symbol>
+  </svg>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
