@@ -2,6 +2,8 @@
 
 一个只记支出的小账本。不登录，不联网，打开就能记。
 
+**在线使用：<https://zhaoseny.github.io/yibi/>**
+
 ![一笔的移动端界面](./artifacts/yibi-mobile.png)
 
 ## 功能
@@ -51,6 +53,8 @@ python -m http.server 8765 --bind 0.0.0.0
 > 数据按浏览器和网址的「源」隔离。换域名、换浏览器或清除网站数据后，原来的记录不会自动迁移，请固定使用同一个地址。
 
 ## 发布到 GitHub Pages
+
+本项目当前已发布在 <https://zhaoseny.github.io/yibi/>，仓库为 <https://github.com/ZhaosenY/yibi>。以下步骤保留给 fork 或重新部署：
 
 1. 新建一个 GitHub 仓库，把本项目根目录的文件上传到仓库根目录，确保 `index.html` 在根目录。
 2. 打开仓库的 **Settings → Pages**，Source 选择 **Deploy from a branch**，分支选 `main`，目录选 `/ (root)`，保存。
