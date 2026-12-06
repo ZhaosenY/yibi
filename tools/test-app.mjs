@@ -52,8 +52,24 @@ async function main() {
   await evaluate(cdp, "localStorage.clear(); 1");
   await reload(cdp, true);
 
+  const now = new Date();
+  const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const currentMonthText = `${now.getFullYear()}年${now.getMonth() + 1}月`;
+  const previousMonthText = `${previous.getFullYear()}年${previous.getMonth() + 1}月`;
+  const previousMonthTitle = `${previous.getMonth() + 1}月流水`;
+  const previousEmptyTitle = `${previous.getMonth() + 1}月没有记录`;
+
   const initial = await getState(cdp);
   check("初始空状态", initial.total === "¥0.00" && initial.count === 0 && initial.emptyVisible, initial);
+  check(
+    "默认显示本月且只能向过去翻",
+    initial.summaryLabel === "本月支出" &&
+      initial.monthLabel === currentMonthText &&
+      initial.recordsTitle === "本月流水" &&
+      initial.nextDisabled &&
+      !initial.returnVisible,
+    initial
+  );
 
   await fillAmount(cdp, "0");
   await evaluate(cdp, 'document.querySelector("#entry-form").requestSubmit(); 1');
@@ -76,6 +92,7 @@ async function main() {
     filled.total === "¥146.20" &&
       filled.count === 4 &&
       filled.monthCount === "4" &&
+      filled.summaryLabel === "本月支出" &&
       filled.amounts.join(",") === "8.50,99.90,12.00,25.80",
     filled
   );
@@ -144,6 +161,51 @@ async function main() {
     { count: afterUndo.count, total: afterUndo.total }
   );
 
+  await clickSelector(cdp, "#prev-month");
+  const previousEmpty = await getState(cdp);
+  check(
+    "翻到空月份显示空状态",
+    previousEmpty.count === 0 &&
+      previousEmpty.total === "¥0.00" &&
+      previousEmpty.monthCount === "0" &&
+      previousEmpty.recordCountLabel === "0 笔" &&
+      previousEmpty.summaryLabel === "当月支出" &&
+      previousEmpty.monthLabel === previousMonthText &&
+      previousEmpty.recordsTitle === previousMonthTitle &&
+      previousEmpty.emptyTitle === previousEmptyTitle &&
+      previousEmpty.emptyVisible &&
+      !previousEmpty.nextDisabled &&
+      previousEmpty.returnVisible,
+    previousEmpty
+  );
+
+  await clickSelector(cdp, "#next-month");
+  const backToCurrent = await getState(cdp);
+  check(
+    "从空月份回到本月",
+    backToCurrent.count === 4 &&
+      backToCurrent.total === "¥146.20" &&
+      backToCurrent.monthLabel === currentMonthText &&
+      backToCurrent.nextDisabled &&
+      !backToCurrent.returnVisible,
+    backToCurrent
+  );
+
+  await clickSelector(cdp, "#prev-month");
+  await addExpense(cdp, "5", "food", "跨月新增");
+  const afterHistoricalAdd = await getState(cdp);
+  check(
+    "历史月份记账自动回到本月",
+    afterHistoricalAdd.count === 5 &&
+      afterHistoricalAdd.total === "¥151.20" &&
+      afterHistoricalAdd.monthCount === "5" &&
+      afterHistoricalAdd.monthLabel === currentMonthText &&
+      afterHistoricalAdd.summaryLabel === "本月支出" &&
+      afterHistoricalAdd.notes[0] === "跨月新增" &&
+      afterHistoricalAdd.nextDisabled,
+    afterHistoricalAdd
+  );
+
   await evaluate(
     cdp,
     `(() => {
@@ -164,19 +226,48 @@ async function main() {
     })()`
   );
   await reload(cdp, true);
-  const withOldRecord = await getState(cdp);
+  const currentWithOld = await getState(cdp);
   check(
-    "往月记录保留在流水但不计入本月",
-    withOldRecord.count === 5 &&
-      withOldRecord.total === "¥146.20" &&
-      withOldRecord.monthCount === "4" &&
-      withOldRecord.notes.at(-1) === "上个月",
+    "往月记录不显示在本月",
+    currentWithOld.count === 5 &&
+      currentWithOld.total === "¥151.20" &&
+      currentWithOld.monthCount === "5" &&
+      !currentWithOld.notes.includes("上个月"),
     {
-      count: withOldRecord.count,
-      total: withOldRecord.total,
-      monthCount: withOldRecord.monthCount,
-      notes: withOldRecord.notes
+      count: currentWithOld.count,
+      total: currentWithOld.total,
+      monthCount: currentWithOld.monthCount,
+      notes: currentWithOld.notes
     }
+  );
+
+  await clickSelector(cdp, "#prev-month");
+  const oldMonth = await getState(cdp);
+  check(
+    "翻到上月只显示上月记录",
+    oldMonth.count === 1 &&
+      oldMonth.total === "¥50.00" &&
+      oldMonth.monthCount === "1" &&
+      oldMonth.monthLabel === previousMonthText &&
+      oldMonth.recordsTitle === previousMonthTitle &&
+      oldMonth.summaryLabel === "当月支出" &&
+      oldMonth.notes[0] === "上个月" &&
+      !oldMonth.emptyVisible &&
+      !oldMonth.nextDisabled &&
+      oldMonth.returnVisible,
+    oldMonth
+  );
+
+  await clickSelector(cdp, "#month-return");
+  const returnedCurrent = await getState(cdp);
+  check(
+    "回到本月按钮可用",
+    returnedCurrent.count === 5 &&
+      returnedCurrent.total === "¥151.20" &&
+      returnedCurrent.monthLabel === currentMonthText &&
+      returnedCurrent.nextDisabled &&
+      !returnedCurrent.returnVisible,
+    returnedCurrent
   );
 
   await evaluate(
@@ -212,7 +303,7 @@ async function main() {
   );
   check(
     "离线缓存已安装",
-    swState.supported && swState.active && swState.cacheNames.includes("yibi-shell-v1"),
+    swState.supported && swState.active && swState.cacheNames.includes("yibi-shell-v2"),
     swState
   );
 
@@ -229,7 +320,7 @@ async function main() {
   const offline = await getState(cdp);
   check(
     "断网后仍可使用",
-    offline.count === 4 && offline.total === "¥146.20" && offline.stylesLoaded,
+    offline.count === 5 && offline.total === "¥151.20" && offline.stylesLoaded,
     {
       count: offline.count,
       total: offline.total,
@@ -258,7 +349,10 @@ async function main() {
   const desktop = await getState(cdp);
   check(
     "桌面布局无横向溢出",
-    desktop.count === 4 && desktop.pageWidth <= 620 && desktop.scrollWidth <= 1200,
+    desktop.count === 5 &&
+      desktop.total === "¥151.20" &&
+      desktop.pageWidth <= 620 &&
+      desktop.scrollWidth <= 1200,
     { pageWidth: desktop.pageWidth, scrollWidth: desktop.scrollWidth }
   );
   await screenshot(cdp, "yibi-desktop.png", false);
@@ -441,6 +535,13 @@ async function getState(cdp) {
       return {
         total: document.querySelector("#month-total").textContent.trim(),
         monthCount: document.querySelector("#month-count").textContent.trim(),
+        monthLabel: document.querySelector("#month-label").textContent.trim(),
+        summaryLabel: document.querySelector("#summary-label").textContent.trim(),
+        recordsTitle: document.querySelector("#records-title").textContent.trim(),
+        emptyTitle: document.querySelector("#empty-title").textContent.trim(),
+        prevDisabled: document.querySelector("#prev-month").disabled,
+        nextDisabled: document.querySelector("#next-month").disabled,
+        returnVisible: !document.querySelector("#month-return").hidden,
         recordCountLabel: document.querySelector("#record-count").textContent.trim(),
         count: nodes.length,
         amounts: nodes.map(amountText),
@@ -474,6 +575,19 @@ async function fillAmount(cdp, value) {
       return input.value;
     })()`
   );
+}
+
+async function clickSelector(cdp, selector) {
+  await evaluate(
+    cdp,
+    `(() => {
+      const target = document.querySelector(${JSON.stringify(selector)});
+      if (!target) throw new Error("Missing selector: ${selector}");
+      target.click();
+      return true;
+    })()`
+  );
+  await sleep(150);
 }
 
 async function addExpense(cdp, amount, category, note) {

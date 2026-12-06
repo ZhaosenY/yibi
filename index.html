@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="一笔">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=2">
 </head>
 <body>
   <div class="page">
@@ -28,8 +28,17 @@
 
       <div class="summary">
         <div class="summary-head">
-          <span class="summary-label">本月支出</span>
-          <span class="summary-month" id="month-label"></span>
+          <span class="summary-label" id="summary-label">本月支出</span>
+          <div class="month-switcher" role="group" aria-label="切换月份">
+            <button class="month-arrow" id="prev-month" type="button" aria-label="查看上一个月">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+            </button>
+            <span class="summary-month" id="month-label" aria-live="polite"></span>
+            <button class="month-arrow" id="next-month" type="button" aria-label="查看下一个月" disabled>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+            </button>
+          </div>
+          <button class="month-return" id="month-return" type="button" hidden>回到本月</button>
         </div>
         <h1 class="total" id="month-total">
           <span class="total-currency" aria-hidden="true">¥</span><span id="total-amount">0.00</span>
@@ -130,12 +139,12 @@
 
       <section class="records" aria-labelledby="records-title">
         <div class="records-head">
-          <h2 id="records-title">全部流水</h2>
+          <h2 id="records-title">本月流水</h2>
           <span id="record-count">0 笔</span>
         </div>
 
         <div class="list-card">
-          <ul class="record-list" id="record-list" aria-label="全部流水，按时间倒序"></ul>
+          <ul class="record-list" id="record-list" aria-label="本月流水，按时间倒序"></ul>
           <div class="empty-state" id="empty-state">
             <svg class="empty-illustration" viewBox="0 0 120 120" fill="none" aria-hidden="true">
               <rect x="29" y="17" width="62" height="79" rx="14" fill="#f8f6f0" stroke="#ded9cc" stroke-width="1.5"/>
@@ -143,8 +152,8 @@
               <circle cx="88" cy="88" r="17" fill="#2c5f45"/>
               <path d="M88 80v16M80 88h16" stroke="#faf8f2" stroke-width="3" stroke-linecap="round"/>
             </svg>
-            <p class="empty-title">还没有一笔</p>
-            <p class="empty-copy">从上面记下第一笔，<br>它会安静地待在这里。</p>
+            <p class="empty-title" id="empty-title">还没有一笔</p>
+            <p class="empty-copy" id="empty-copy">从上面记下第一笔，<br>它会安静地待在这里。</p>
           </div>
         </div>
       </section>
@@ -189,8 +198,14 @@
       <rect x="5" y="10" width="14" height="10.5" rx="3"/>
       <path d="M8.5 10V7.6a3.5 3.5 0 0 1 7 0V10"/>
     </symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24">
+      <path d="m14.5 18-6-6 6-6"/>
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24">
+      <path d="m9.5 18 6-6-6-6"/>
+    </symbol>
   </svg>
 
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=2" defer></script>
 </body>
 </html>

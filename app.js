@@ -27,23 +27,34 @@
     amountError: document.querySelector("#amount-error"),
     note: document.querySelector("#note"),
     todayLabel: document.querySelector("#today-label"),
+    summaryLabel: document.querySelector("#summary-label"),
     monthLabel: document.querySelector("#month-label"),
+    prevMonth: document.querySelector("#prev-month"),
+    nextMonth: document.querySelector("#next-month"),
+    monthReturn: document.querySelector("#month-return"),
     totalAmount: document.querySelector("#total-amount"),
     monthCount: document.querySelector("#month-count"),
+    recordsTitle: document.querySelector("#records-title"),
     recordList: document.querySelector("#record-list"),
     recordCount: document.querySelector("#record-count"),
     emptyState: document.querySelector("#empty-state"),
+    emptyTitle: document.querySelector("#empty-title"),
+    emptyCopy: document.querySelector("#empty-copy"),
     storageWarning: document.querySelector("#storage-warning"),
     toast: document.querySelector("#toast"),
     toastMessage: document.querySelector("#toast-message"),
     toastAction: document.querySelector("#toast-action")
   };
 
+  const startupDate = new Date();
   let records = [];
   let storageAvailable = true;
   let lastCategory = "food";
   let lastAddedId = null;
   let lastDayKey = "";
+  let lastCurrentMonthKey = getMonthKey(startupDate);
+  let viewYear = startupDate.getFullYear();
+  let viewMonth = startupDate.getMonth();
   let toastTimer = 0;
   let pendingToastAction = null;
   let newRecordTimer = 0;
@@ -170,36 +181,58 @@
   }
 
   function renderSummary() {
+    const selectedMonth = new Date(viewYear, viewMonth, 1);
     const now = new Date();
+    const isCurrent = isSameMonth(selectedMonth, now);
     let total = 0;
     let count = 0;
 
     for (const record of records) {
       const date = new Date(record.createdAt);
-      if (isSameMonth(date, now)) {
+      if (isSameMonth(date, selectedMonth)) {
         total += record.amountCents;
         count += 1;
       }
     }
 
+    elements.summaryLabel.textContent = isCurrent ? "本月支出" : "当月支出";
     elements.totalAmount.textContent = formatMoney(total);
     elements.monthCount.textContent = String(count);
-    elements.monthLabel.textContent = `${now.getFullYear()}年${now.getMonth() + 1}月`;
+    elements.monthLabel.textContent = `${viewYear}年${viewMonth + 1}月`;
+    elements.nextMonth.disabled = isCurrent;
+    elements.nextMonth.setAttribute(
+      "aria-label",
+      isCurrent ? "已经是本月" : "查看下一个月"
+    );
+    elements.monthReturn.hidden = isCurrent;
   }
 
   function renderRecords() {
+    const selectedMonth = new Date(viewYear, viewMonth, 1);
+    const isCurrent = isSameMonth(selectedMonth, new Date());
+    const visibleRecords = records.filter((record) =>
+      isSameMonth(new Date(record.createdAt), selectedMonth)
+    );
+    const recordLabel = isCurrent ? "本月流水" : `${viewMonth + 1}月流水`;
+
     elements.recordList.replaceChildren();
 
     const fragment = document.createDocumentFragment();
-    for (const record of records) {
+    for (const record of visibleRecords) {
       fragment.append(buildRecordElement(record));
     }
     elements.recordList.append(fragment);
 
-    const hasRecords = records.length > 0;
+    const hasRecords = visibleRecords.length > 0;
     elements.recordList.hidden = !hasRecords;
     elements.emptyState.hidden = hasRecords;
-    elements.recordCount.textContent = `${records.length} 笔`;
+    elements.recordsTitle.textContent = recordLabel;
+    elements.recordList.setAttribute("aria-label", `${recordLabel}，按时间倒序`);
+    elements.recordCount.textContent = `${visibleRecords.length} 笔`;
+    elements.emptyTitle.textContent = isCurrent ? "还没有一笔" : `${viewMonth + 1}月没有记录`;
+    elements.emptyCopy.textContent = isCurrent
+      ? "从上面记下第一笔，\n它会安静地待在这里。"
+      : "换个月看看，或回到本月记一笔。";
 
     window.clearTimeout(newRecordTimer);
     if (lastAddedId) {
@@ -301,13 +334,35 @@
     return svg;
   }
 
-  function updateDateLabels() {
-    const now = new Date();
+  function updateDateLabels(now = new Date()) {
+    const wasViewingCurrent =
+      getMonthKey(new Date(viewYear, viewMonth, 1)) === lastCurrentMonthKey;
+
+    lastCurrentMonthKey = getMonthKey(now);
+    if (wasViewingCurrent) {
+      viewYear = now.getFullYear();
+      viewMonth = now.getMonth();
+    }
+
     lastDayKey = getDayKey(now);
     elements.todayLabel.textContent = `${now.getMonth() + 1}月${now.getDate()}日 · ${
       WEEKDAYS[now.getDay()]
     }`;
-    elements.monthLabel.textContent = `${now.getFullYear()}年${now.getMonth() + 1}月`;
+  }
+
+  function jumpToCurrentMonth(date = new Date()) {
+    viewYear = date.getFullYear();
+    viewMonth = date.getMonth();
+    updateDateLabels(date);
+  }
+
+  function shiftMonth(offset) {
+    const target = new Date(viewYear, viewMonth + offset, 1);
+    if (target > new Date()) return;
+
+    viewYear = target.getFullYear();
+    viewMonth = target.getMonth();
+    renderAll();
   }
 
   function checkDateRollover() {
@@ -333,12 +388,13 @@
     const selected = elements.form.querySelector('input[name="category"]:checked');
     const category = selected && CATEGORIES[selected.value] ? selected.value : "other";
     const note = normalizeNote(elements.note.value);
+    const createdAt = new Date();
     const record = {
       id: makeId(),
       amountCents: cents,
       category,
       note,
-      createdAt: new Date().toISOString()
+      createdAt: createdAt.toISOString()
     };
 
     const previousRecords = records;
@@ -358,6 +414,7 @@
     elements.amount.value = "";
     elements.note.value = "";
     clearAmountError();
+    jumpToCurrentMonth(createdAt);
     renderAll();
     showToast(`已记下 ¥${formatMoney(cents)}`, {
       actionLabel: "撤销",
@@ -491,6 +548,13 @@
 
   function bindEvents() {
     elements.form.addEventListener("submit", handleSubmit);
+
+    elements.prevMonth.addEventListener("click", () => shiftMonth(-1));
+    elements.nextMonth.addEventListener("click", () => shiftMonth(1));
+    elements.monthReturn.addEventListener("click", () => {
+      jumpToCurrentMonth();
+      renderAll();
+    });
 
     elements.amount.addEventListener("input", () => {
       const normalized = normalizeAmountInput(elements.amount.value);
@@ -797,6 +861,10 @@
 
   function getDayKey(date) {
     return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  }
+
+  function getMonthKey(date) {
+    return `${date.getFullYear()}-${date.getMonth()}`;
   }
 
   function pad(value) {
