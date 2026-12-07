@@ -87,6 +87,10 @@ python -m http.server 8765 --bind 0.0.0.0
 - 清除浏览器网站数据、卸载应用或使用无痕模式，都可能导致记录丢失。
 - 数据没有额外加密；能解锁这台手机并打开浏览器的人可以看到记录。
 
+## 项目记录
+
+产品决定、数据兼容约束、发布操作和故障处理记录在 [DECISIONS.md](./DECISIONS.md)。以后重要变更会同步追加，并和代码一起提交。
+
 ## 项目结构
 
 ```text
@@ -100,7 +104,9 @@ python -m http.server 8765 --bind 0.0.0.0
 ├─ tools/
 │  ├─ make_icons.py        # 用 Pillow 生成图标
 │  └─ test-app.mjs         # 无依赖的 Chrome CDP 端到端测试
-└─ artifacts/              # 测试截图
+├─ artifacts/              # 测试截图
+├─ DECISIONS.md            # 重要决定与操作记录
+└─ AGENTS.md               # 后续协作者的长期约定
 ```
 
 ## 开发与验证
