@@ -37,9 +37,17 @@
     recordsTitle: document.querySelector("#records-title"),
     recordList: document.querySelector("#record-list"),
     recordCount: document.querySelector("#record-count"),
+    dayFilter: document.querySelector("#day-filter"),
+    dayTotal: document.querySelector("#day-total"),
+    dayClear: document.querySelector("#day-clear"),
     emptyState: document.querySelector("#empty-state"),
     emptyTitle: document.querySelector("#empty-title"),
     emptyCopy: document.querySelector("#empty-copy"),
+    backfillToggle: document.querySelector("#backfill-toggle"),
+    backfillFields: document.querySelector("#backfill-fields"),
+    backdate: document.querySelector("#backdate"),
+    backtime: document.querySelector("#backtime"),
+    backfillError: document.querySelector("#backfill-error"),
     storageWarning: document.querySelector("#storage-warning"),
     toast: document.querySelector("#toast"),
     toastMessage: document.querySelector("#toast-message"),
@@ -55,6 +63,7 @@
   let lastCurrentMonthKey = getMonthKey(startupDate);
   let viewYear = startupDate.getFullYear();
   let viewMonth = startupDate.getMonth();
+  let viewDay = "";
   let toastTimer = 0;
   let pendingToastAction = null;
   let newRecordTimer = 0;
@@ -73,6 +82,8 @@
     setSelectedCategory(lastCategory);
 
     bindEvents();
+    setBackfillDefaults();
+    syncBackfillFields();
     updateDateLabels();
     renderAll();
     registerServiceWorker();
@@ -126,6 +137,9 @@
     const createdAt = new Date(raw.createdAt);
     if (Number.isNaN(createdAt.getTime())) return null;
 
+    const occurredDate = raw.occurredAt ? new Date(raw.occurredAt) : createdAt;
+    const occurredAt = Number.isNaN(occurredDate.getTime()) ? createdAt : occurredDate;
+
     const note = typeof raw.note === "string" ? raw.note.slice(0, MAX_NOTE_LENGTH) : "";
     const id = typeof raw.id === "string" && raw.id ? raw.id : makeId();
 
@@ -134,7 +148,9 @@
       amountCents,
       category,
       note,
-      createdAt: createdAt.toISOString()
+      createdAt: createdAt.toISOString(),
+      occurredAt: occurredAt.toISOString(),
+      backfilled: raw.backfilled === true
     };
   }
 
@@ -188,7 +204,7 @@
     let count = 0;
 
     for (const record of records) {
-      const date = new Date(record.createdAt);
+      const date = getRecordDate(record);
       if (isSameMonth(date, selectedMonth)) {
         total += record.amountCents;
         count += 1;
@@ -210,10 +226,22 @@
   function renderRecords() {
     const selectedMonth = new Date(viewYear, viewMonth, 1);
     const isCurrent = isSameMonth(selectedMonth, new Date());
-    const visibleRecords = records.filter((record) =>
-      isSameMonth(new Date(record.createdAt), selectedMonth)
-    );
-    const recordLabel = isCurrent ? "本月流水" : `${viewMonth + 1}月流水`;
+    const selectedDay = viewDay ? dateFromDateKey(viewDay) : null;
+    const visibleRecords = records
+      .filter((record) => {
+        const date = getRecordDate(record);
+        if (!isSameMonth(date, selectedMonth)) return false;
+        return !selectedDay || getDateKey(date) === viewDay;
+      })
+      .sort(sortNewestFirst);
+    const recordLabel = selectedDay
+      ? `${selectedDay.getMonth() + 1}月${selectedDay.getDate()}日流水`
+      : isCurrent
+        ? "本月流水"
+        : `${viewMonth + 1}月流水`;
+    const dayTotal = selectedDay
+      ? visibleRecords.reduce((sum, record) => sum + record.amountCents, 0)
+      : 0;
 
     elements.recordList.replaceChildren();
 
@@ -229,10 +257,19 @@
     elements.recordsTitle.textContent = recordLabel;
     elements.recordList.setAttribute("aria-label", `${recordLabel}，按时间倒序`);
     elements.recordCount.textContent = `${visibleRecords.length} 笔`;
-    elements.emptyTitle.textContent = isCurrent ? "还没有一笔" : `${viewMonth + 1}月没有记录`;
-    elements.emptyCopy.textContent = isCurrent
-      ? "从上面记下第一笔，\n它会安静地待在这里。"
-      : "换个月看看，或回到本月记一笔。";
+    elements.dayFilter.value = viewDay;
+    elements.dayTotal.textContent = selectedDay ? `合计 ¥${formatMoney(dayTotal)}` : "";
+    elements.dayClear.hidden = !selectedDay;
+    elements.emptyTitle.textContent = selectedDay
+      ? `${selectedDay.getMonth() + 1}月${selectedDay.getDate()}日没有记录`
+      : isCurrent
+        ? "还没有一笔"
+        : `${viewMonth + 1}月没有记录`;
+    elements.emptyCopy.textContent = selectedDay
+      ? "可以在上面补记这一天，\n或点「整月」查看这个月。"
+      : isCurrent
+        ? "从上面记下第一笔，\n它会安静地待在这里。"
+        : "换个月看看，或回到本月记一笔。";
 
     window.clearTimeout(newRecordTimer);
     if (lastAddedId) {
@@ -248,7 +285,7 @@
 
   function buildRecordElement(record) {
     const category = CATEGORIES[record.category];
-    const date = new Date(record.createdAt);
+    const date = getRecordDate(record);
 
     const item = document.createElement("li");
     item.className = "record";
@@ -265,7 +302,9 @@
     deleteButton.textContent = "删除";
     deleteButton.setAttribute(
       "aria-label",
-      `删除${formatRecordTime(date)}的${category.label}支出，${formatMoney(record.amountCents)}元${
+      `删除${record.backfilled ? "补记的" : ""}${formatRecordTime(date)}的${
+        category.label
+      }支出，${formatMoney(record.amountCents)}元${
         record.note ? `，备注：${record.note}` : ""
       }`
     );
@@ -298,7 +337,14 @@
 
     const time = document.createElement("p");
     time.className = "record-time";
-    time.textContent = formatRecordTime(date);
+    if (record.backfilled) {
+      const badge = document.createElement("span");
+      badge.className = "record-backfill";
+      badge.textContent = "补记";
+      time.append(badge, document.createTextNode(formatRecordTime(date)));
+    } else {
+      time.textContent = formatRecordTime(date);
+    }
 
     copy.append(title, time);
 
@@ -336,6 +382,7 @@
 
   function updateDateLabels(now = new Date()) {
     const wasViewingCurrent =
+      !viewDay &&
       getMonthKey(new Date(viewYear, viewMonth, 1)) === lastCurrentMonthKey;
 
     lastCurrentMonthKey = getMonthKey(now);
@@ -345,6 +392,7 @@
     }
 
     lastDayKey = getDayKey(now);
+    elements.dayFilter.max = getDateKey(now);
     elements.todayLabel.textContent = `${now.getMonth() + 1}月${now.getDate()}日 · ${
       WEEKDAYS[now.getDay()]
     }`;
@@ -353,7 +401,15 @@
   function jumpToCurrentMonth(date = new Date()) {
     viewYear = date.getFullYear();
     viewMonth = date.getMonth();
-    updateDateLabels(date);
+    viewDay = "";
+    updateDateLabels();
+  }
+
+  function goToDay(date) {
+    viewYear = date.getFullYear();
+    viewMonth = date.getMonth();
+    viewDay = getDateKey(date);
+    updateDateLabels();
   }
 
   function shiftMonth(offset) {
@@ -362,6 +418,41 @@
 
     viewYear = target.getFullYear();
     viewMonth = target.getMonth();
+    viewDay = "";
+    renderAll();
+  }
+
+  function handleDayFilterChange() {
+    const value = elements.dayFilter.value;
+    if (!value) {
+      viewDay = "";
+      renderAll();
+      return;
+    }
+
+    const picked = dateFromDateKey(value);
+    const now = new Date();
+    const endOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      23,
+      59,
+      59,
+      999
+    );
+
+    if (!picked || picked > endOfToday) {
+      elements.dayFilter.value = viewDay;
+      return;
+    }
+
+    goToDay(picked);
+    renderAll();
+  }
+
+  function clearDayFilter() {
+    viewDay = "";
     renderAll();
   }
 
@@ -374,6 +465,110 @@
   }
 
   /* Form */
+
+  function setBackfillDefaults(force = false) {
+    const now = new Date();
+    const defaultDate = (viewDay && dateFromDateKey(viewDay)) || now;
+
+    elements.backdate.max = getDateKey(now);
+
+    if (force || !elements.backdate.value) {
+      elements.backdate.value = getDateKey(defaultDate);
+    }
+    if (force || !elements.backtime.value) {
+      elements.backtime.value = getTimeInputValue(now);
+    }
+
+    updateBackfillTimeLimit();
+  }
+
+  function updateBackfillTimeLimit() {
+    const now = new Date();
+    elements.backdate.max = getDateKey(now);
+    elements.backtime.max =
+      elements.backdate.value === getDateKey(now) ? getTimeInputValue(now) : "";
+  }
+
+  function syncBackfillFields() {
+    const active = elements.backfillToggle.checked;
+    elements.backfillFields.hidden = !active;
+    elements.note.placeholder = active
+      ? "备注（可选，可写补记原因）"
+      : "备注（可选）";
+
+    if (active) {
+      setBackfillDefaults(true);
+      clearBackfillError();
+    } else {
+      clearBackfillError();
+    }
+  }
+
+  function resetBackfillForm() {
+    elements.backfillToggle.checked = false;
+    elements.backfillFields.hidden = true;
+    elements.note.placeholder = "备注（可选）";
+    clearBackfillError();
+    setBackfillDefaults(true);
+  }
+
+  function parseBackfillDateTime(now) {
+    const date = dateFromDateKey(elements.backdate.value);
+    const match = /^(\d{1,2}):(\d{2})$/.exec(elements.backtime.value);
+
+    if (!date) {
+      showBackfillError("请选择补记的日期");
+      elements.backdate.focus({ preventScroll: true });
+      return null;
+    }
+
+    if (!match) {
+      showBackfillError("请选择补记的时间");
+      elements.backtime.focus({ preventScroll: true });
+      return null;
+    }
+
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    if (hours > 23 || minutes > 59) {
+      showBackfillError("补记时间格式不正确");
+      elements.backtime.focus({ preventScroll: true });
+      return null;
+    }
+
+    const occurredAt = new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      hours,
+      minutes,
+      0,
+      0
+    );
+
+    if (occurredAt > now) {
+      showBackfillError("补记时间不能晚于现在");
+      elements.backtime.focus({ preventScroll: true });
+      return null;
+    }
+
+    clearBackfillError();
+    return occurredAt;
+  }
+
+  function showBackfillError(message) {
+    elements.backfillError.textContent = message;
+    elements.backfillError.hidden = false;
+    elements.backdate.setAttribute("aria-invalid", "true");
+    elements.backtime.setAttribute("aria-invalid", "true");
+  }
+
+  function clearBackfillError() {
+    elements.backfillError.textContent = "";
+    elements.backfillError.hidden = true;
+    elements.backdate.removeAttribute("aria-invalid");
+    elements.backtime.removeAttribute("aria-invalid");
+  }
 
   function handleSubmit(event) {
     event.preventDefault();
@@ -389,16 +584,27 @@
     const category = selected && CATEGORIES[selected.value] ? selected.value : "other";
     const note = normalizeNote(elements.note.value);
     const createdAt = new Date();
+    let occurredAt = createdAt;
+    const backfilled = elements.backfillToggle.checked;
+
+    if (backfilled) {
+      const parsed = parseBackfillDateTime(createdAt);
+      if (!parsed) return;
+      occurredAt = parsed;
+    }
+
     const record = {
       id: makeId(),
       amountCents: cents,
       category,
       note,
-      createdAt: createdAt.toISOString()
+      createdAt: createdAt.toISOString(),
+      occurredAt: occurredAt.toISOString(),
+      backfilled
     };
 
     const previousRecords = records;
-    records = [record, ...records];
+    records = [record, ...records].sort(sortNewestFirst);
 
     if (!persistRecords()) {
       records = previousRecords;
@@ -414,12 +620,23 @@
     elements.amount.value = "";
     elements.note.value = "";
     clearAmountError();
-    jumpToCurrentMonth(createdAt);
-    renderAll();
-    showToast(`已记下 ¥${formatMoney(cents)}`, {
-      actionLabel: "撤销",
-      onAction: () => undoAddedRecord(record.id)
-    });
+    resetBackfillForm();
+
+    if (backfilled) {
+      goToDay(occurredAt);
+      renderAll();
+      showToast(`已补记 ¥${formatMoney(cents)}`, {
+        actionLabel: "撤销",
+        onAction: () => undoAddedRecord(record.id)
+      });
+    } else {
+      jumpToCurrentMonth(createdAt);
+      renderAll();
+      showToast(`已记下 ¥${formatMoney(cents)}`, {
+        actionLabel: "撤销",
+        onAction: () => undoAddedRecord(record.id)
+      });
+    }
 
     if ("vibrate" in navigator) {
       try {
@@ -555,6 +772,15 @@
       jumpToCurrentMonth();
       renderAll();
     });
+
+    elements.dayFilter.addEventListener("change", handleDayFilterChange);
+    elements.dayClear.addEventListener("click", clearDayFilter);
+    elements.backfillToggle.addEventListener("change", syncBackfillFields);
+    elements.backdate.addEventListener("change", () => {
+      updateBackfillTimeLimit();
+      clearBackfillError();
+    });
+    elements.backtime.addEventListener("input", clearBackfillError);
 
     elements.amount.addEventListener("input", () => {
       const normalized = normalizeAmountInput(elements.amount.value);
@@ -856,7 +1082,39 @@
   }
 
   function sortNewestFirst(first, second) {
-    return new Date(second.createdAt) - new Date(first.createdAt);
+    return getRecordDate(second) - getRecordDate(first);
+  }
+
+  function getRecordDate(record) {
+    return new Date(record.occurredAt || record.createdAt);
+  }
+
+  function getDateKey(date) {
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+
+  function dateFromDateKey(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) return null;
+
+    const year = Number(match[1]);
+    const month = Number(match[2]) - 1;
+    const day = Number(match[3]);
+    const date = new Date(year, month, day);
+
+    if (
+      date.getFullYear() !== year ||
+      date.getMonth() !== month ||
+      date.getDate() !== day
+    ) {
+      return null;
+    }
+
+    return date;
+  }
+
+  function getTimeInputValue(date) {
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
   function getDayKey(date) {

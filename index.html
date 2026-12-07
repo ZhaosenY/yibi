@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="一笔">
-  <link rel="stylesheet" href="./styles.css?v=2">
+  <link rel="stylesheet" href="./styles.css?v=3">
 </head>
 <body>
   <div class="page">
@@ -133,6 +133,25 @@
             >
           </label>
 
+          <div class="backfill">
+            <label class="backfill-toggle" for="backfill-toggle">
+              <input id="backfill-toggle" type="checkbox">
+              <span class="backfill-label">补记</span>
+              <span class="backfill-hint">忘了记的，选原来的时间</span>
+            </label>
+            <div class="backfill-fields" id="backfill-fields" hidden>
+              <label class="backfill-field">
+                <span>日期</span>
+                <input id="backdate" type="date">
+              </label>
+              <label class="backfill-field">
+                <span>时间</span>
+                <input id="backtime" type="time" step="60">
+              </label>
+            </div>
+            <p class="field-error" id="backfill-error" hidden></p>
+          </div>
+
           <button class="submit-button" type="submit">记下这笔</button>
         </form>
       </section>
@@ -141,6 +160,18 @@
         <div class="records-head">
           <h2 id="records-title">本月流水</h2>
           <span id="record-count">0 笔</span>
+        </div>
+
+        <div class="day-filter">
+          <label class="day-label" for="day-filter">某一天</label>
+          <input
+            class="day-input"
+            id="day-filter"
+            type="date"
+            aria-label="选择要查看的日期"
+          >
+          <span class="day-total" id="day-total"></span>
+          <button class="day-clear" id="day-clear" type="button" hidden>整月</button>
         </div>
 
         <div class="list-card">
@@ -206,6 +237,6 @@
     </symbol>
   </svg>
 
-  <script src="./app.js?v=2" defer></script>
+  <script src="./app.js?v=3" defer></script>
 </body>
 </html>

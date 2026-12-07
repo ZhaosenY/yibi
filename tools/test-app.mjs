@@ -58,6 +58,17 @@ async function main() {
   const previousMonthText = `${previous.getFullYear()}年${previous.getMonth() + 1}月`;
   const previousMonthTitle = `${previous.getMonth() + 1}月流水`;
   const previousEmptyTitle = `${previous.getMonth() + 1}月没有记录`;
+  const previousRecordDate = new Date(previous.getFullYear(), previous.getMonth(), 15);
+  const todayKey = toDateKey(now);
+  const emptyDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+  const backfillDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const futureDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const backfillKey = toDateKey(backfillDate);
+  const backfillTitle = `${backfillDate.getMonth() + 1}月${backfillDate.getDate()}日流水`;
+  const emptyTitle = `${emptyDate.getMonth() + 1}月${emptyDate.getDate()}日没有记录`;
+  const backfillInCurrentMonth =
+    backfillDate.getFullYear() === now.getFullYear() &&
+    backfillDate.getMonth() === now.getMonth();
 
   const initial = await getState(cdp);
   check("初始空状态", initial.total === "¥0.00" && initial.count === 0 && initial.emptyVisible, initial);
@@ -258,6 +269,18 @@ async function main() {
     oldMonth
   );
 
+  await setInputValue(cdp, "#day-filter", toDateKey(previousRecordDate), "change");
+  const oldDay = await getState(cdp);
+  check(
+    "旧记录无 occurredAt 仍可按天查看",
+    oldDay.dayValue === toDateKey(previousRecordDate) &&
+      oldDay.count === 1 &&
+      oldDay.notes[0] === "上个月" &&
+      oldDay.backfillBadges.length === 0 &&
+      oldDay.dayTotal === "合计 ¥50.00",
+    oldDay
+  );
+
   await clickSelector(cdp, "#month-return");
   const returnedCurrent = await getState(cdp);
   check(
@@ -283,6 +306,134 @@ async function main() {
   );
   await reload(cdp, true);
 
+  await setInputValue(cdp, "#day-filter", todayKey, "change");
+  const todayView = await getState(cdp);
+  check(
+    "按天查看：只显示选中日期",
+    todayView.dayValue === todayKey &&
+      todayView.count === 5 &&
+      todayView.dayTotal === "合计 ¥151.20" &&
+      todayView.dayClearVisible &&
+      todayView.recordsTitle === `${now.getMonth() + 1}月${now.getDate()}日流水` &&
+      todayView.total === "¥151.20",
+    todayView
+  );
+
+  await setInputValue(cdp, "#day-filter", toDateKey(emptyDate), "change");
+  const emptyDay = await getState(cdp);
+  check(
+    "按天查看：空日期显示提示",
+    emptyDay.dayValue === toDateKey(emptyDate) &&
+      emptyDay.count === 0 &&
+      emptyDay.dayTotal === "合计 ¥0.00" &&
+      emptyDay.dayClearVisible &&
+      emptyDay.emptyVisible &&
+      emptyDay.recordsTitle === `${emptyDate.getMonth() + 1}月${emptyDate.getDate()}日流水` &&
+      emptyDay.emptyTitle === emptyTitle,
+    emptyDay
+  );
+
+  await clickSelector(cdp, "#backfill-toggle");
+  const dayBackfillDefaults = await getState(cdp);
+  check(
+    "按天查看时补记默认选中该日",
+    dayBackfillDefaults.backfillChecked &&
+      dayBackfillDefaults.backfillFieldsVisible &&
+      dayBackfillDefaults.backdateValue === toDateKey(emptyDate),
+    dayBackfillDefaults
+  );
+  await clickSelector(cdp, "#backfill-toggle");
+
+  await setInputValue(cdp, "#day-filter", todayKey, "change");
+  await clickSelector(cdp, "#day-clear");
+  const clearedDay = await getState(cdp);
+  check(
+    "整月清除日期筛选",
+    clearedDay.dayValue === "" &&
+      !clearedDay.dayClearVisible &&
+      clearedDay.dayTotal === "" &&
+      clearedDay.count === 5 &&
+      clearedDay.recordsTitle === "本月流水",
+    clearedDay
+  );
+
+  await clickSelector(cdp, "#backfill-toggle");
+  const backfillToggle = await getState(cdp);
+  check(
+    "补记开关显示日期与时间",
+    backfillToggle.backfillChecked &&
+      backfillToggle.backfillFieldsVisible &&
+      backfillToggle.backdateValue === todayKey &&
+      backfillToggle.backdateMax === todayKey &&
+      /^\d{2}:\d{2}$/.test(backfillToggle.backtimeValue) &&
+      backfillToggle.notePlaceholder.includes("补记原因"),
+    backfillToggle
+  );
+
+  await addBackfill(cdp, "33.30", "study", "补记测试", backfillKey, "12:34");
+  const backfillView = await getState(cdp);
+  const backfillRecord = backfillView.recordData.find((record) => record.note === "补记测试");
+  check(
+    "补记保存到指定日期并明确标记",
+    backfillView.dayValue === backfillKey &&
+      backfillView.count === 1 &&
+      backfillView.dayTotal === "合计 ¥33.30" &&
+      backfillView.recordsTitle === backfillTitle &&
+      backfillView.backfillBadges.join(",") === "补记" &&
+      backfillView.toastMessage === "已补记 ¥33.30" &&
+      backfillRecord &&
+      backfillRecord.backfilled === true &&
+      toDateKey(new Date(backfillRecord.occurredAt)) === backfillKey &&
+      toDateKey(new Date(backfillRecord.createdAt)) === todayKey &&
+      backfillView.monthLabel ===
+        `${backfillDate.getFullYear()}年${backfillDate.getMonth() + 1}月` &&
+      backfillView.total === (backfillInCurrentMonth ? "¥184.50" : "¥33.30") &&
+      backfillView.summaryLabel === (backfillInCurrentMonth ? "本月支出" : "当月支出"),
+    backfillView
+  );
+
+  await sleep(2400);
+  await evaluate(cdp, 'document.querySelector("#toast").classList.remove("is-visible"); 1');
+  await sleep(300);
+  await screenshot(cdp, "yibi-day.png", true);
+
+  await clickSelector(cdp, "#backfill-toggle");
+  await setInputValue(cdp, "#backdate", toDateKey(futureDate), "change");
+  await setInputValue(cdp, "#backtime", "00:00", "input");
+  await setInputValue(cdp, "#amount", "1", "input");
+  await evaluate(cdp, 'document.querySelector("#entry-form").requestSubmit(); 1');
+  await sleep(180);
+  const futureBackfill = await getState(cdp);
+  check(
+    "补记拒绝未来时间",
+    futureBackfill.backfillError === "补记时间不能晚于现在" &&
+      futureBackfill.recordData.filter((record) => record.note === "补记测试").length === 1 &&
+      futureBackfill.count === 1,
+    futureBackfill
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const records = JSON.parse(localStorage.getItem("yibi.records.v1") || "[]");
+      localStorage.setItem(
+        "yibi.records.v1",
+        JSON.stringify(records.filter((record) => record.note !== "补记测试"))
+      );
+      return 1;
+    })()`
+  );
+  await reload(cdp, true);
+  const afterFeatureTests = await getState(cdp);
+  check(
+    "补记测试数据已清理",
+    afterFeatureTests.count === 5 &&
+      afterFeatureTests.total === "¥151.20" &&
+      afterFeatureTests.dayValue === "" &&
+      !afterFeatureTests.backfillChecked,
+    afterFeatureTests
+  );
+
   const swState = await evaluate(
     cdp,
     `(async () => {
@@ -303,7 +454,7 @@ async function main() {
   );
   check(
     "离线缓存已安装",
-    swState.supported && swState.active && swState.cacheNames.includes("yibi-shell-v2"),
+    swState.supported && swState.active && swState.cacheNames.includes("yibi-shell-v3"),
     swState
   );
 
@@ -356,6 +507,33 @@ async function main() {
     { pageWidth: desktop.pageWidth, scrollWidth: desktop.scrollWidth }
   );
   await screenshot(cdp, "yibi-desktop.png", false);
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 360,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: true,
+    screenWidth: 360,
+    screenHeight: 800
+  });
+  await reload(cdp, true);
+  const narrow = await getState(cdp);
+  check(
+    "360px 窄屏无横向溢出",
+    narrow.count === 5 &&
+      narrow.pageWidth <= 360 &&
+      narrow.scrollWidth <= 360 &&
+      narrow.stylesLoaded,
+    { pageWidth: narrow.pageWidth, scrollWidth: narrow.scrollWidth }
+  );
+
+  await clickSelector(cdp, "#backfill-toggle");
+  const narrowBackfill = await getState(cdp);
+  check(
+    "360px 补记字段无横向溢出",
+    narrowBackfill.backfillFieldsVisible && narrowBackfill.scrollWidth <= 360,
+    { pageWidth: narrowBackfill.pageWidth, scrollWidth: narrowBackfill.scrollWidth }
+  );
 
   const errorsAfterAll = consoleErrors.filter(
     (message) => !/net::ERR_INTERNET_DISCONNECTED|Failed to load resource/i.test(message)
@@ -539,6 +717,22 @@ async function getState(cdp) {
         summaryLabel: document.querySelector("#summary-label").textContent.trim(),
         recordsTitle: document.querySelector("#records-title").textContent.trim(),
         emptyTitle: document.querySelector("#empty-title").textContent.trim(),
+        dayValue: document.querySelector("#day-filter").value,
+        dayTotal: document.querySelector("#day-total").textContent.trim(),
+        dayClearVisible: !document.querySelector("#day-clear").hidden,
+        backfillChecked: document.querySelector("#backfill-toggle").checked,
+        backfillFieldsVisible: !document.querySelector("#backfill-fields").hidden,
+        backfillError: document.querySelector("#backfill-error").textContent.trim(),
+        backdateValue: document.querySelector("#backdate").value,
+        backtimeValue: document.querySelector("#backtime").value,
+        backdateMax: document.querySelector("#backdate").max,
+        notePlaceholder: document.querySelector("#note").placeholder,
+        backfillBadges: Array.from(document.querySelectorAll(".record-backfill")).map(
+          (node) => node.textContent.trim()
+        ),
+        recordTimes: nodes.map(
+          (node) => node.querySelector(".record-time")?.textContent.trim() || ""
+        ),
         prevDisabled: document.querySelector("#prev-month").disabled,
         nextDisabled: document.querySelector("#next-month").disabled,
         returnVisible: !document.querySelector("#month-return").hidden,
@@ -609,6 +803,46 @@ async function addExpense(cdp, amount, category, note) {
     })()`
   );
   await sleep(230);
+}
+
+async function setInputValue(cdp, selector, value, eventName = "input") {
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.querySelector(${JSON.stringify(selector)});
+      if (!input) throw new Error("Missing selector: ${selector}");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event(${JSON.stringify(eventName)}, { bubbles: true }));
+      return input.value;
+    })()`
+  );
+  await sleep(80);
+}
+
+async function addBackfill(cdp, amount, category, note, dateKey, timeValue) {
+  const checked = await evaluate(cdp, 'document.querySelector("#backfill-toggle").checked');
+  if (!checked) await clickSelector(cdp, "#backfill-toggle");
+  await setInputValue(cdp, "#backdate", dateKey, "change");
+  await setInputValue(cdp, "#backtime", timeValue, "input");
+  await setInputValue(cdp, "#amount", amount, "input");
+  await setInputValue(cdp, "#note", note, "input");
+  await evaluate(
+    cdp,
+    `(() => {
+      const radio = document.querySelector('input[name="category"][value="${category}"]');
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector("#entry-form").requestSubmit();
+      return true;
+    })()`
+  );
+  await sleep(280);
+}
+
+function toDateKey(date) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 async function dragLeft(cdp, x, y) {
